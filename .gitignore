@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+.pytest_cache/
+# kunci privat & kontak dibuat ulang oleh keygen.py di tiap laptop
+keys/
+contacts/

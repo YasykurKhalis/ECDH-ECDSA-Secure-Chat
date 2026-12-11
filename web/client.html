@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ws://localhost:* ws://127.0.0.1:*">
+  <title>Secure Chat · {{name}}</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <main class="chat">
+    <header id="status" class="status"></header>
+    <div class="toolbar">
+      <label><input type="checkbox" id="show-private"> Tampilkan nilai privat</label>
+      <label><input type="checkbox" id="show-full"> Tampilkan angka penuh</label>
+    </div>
+    <section id="messages" class="messages"></section>
+    <form class="composer" data-reset autocomplete="off">
+      <input type="hidden" name="action" value="send">
+      <input name="text" placeholder="Ketik pesan…" maxlength="1000" required autofocus>
+      <button>Kirim</button>
+    </form>
+  </main>
+</body>
+</html>

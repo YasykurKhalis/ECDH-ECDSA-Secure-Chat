@@ -1,0 +1,5 @@
+operasi,ecc_kita_ms,cryptography_ms,kali_lebih_lambat,iterasi_ecc_kita,iterasi_cryptography
+Key generation,21.632447,0.01954,1107.1,47,51178
+ECDH,21.914316,0.061867,354.2,46,16164
+ECDSA sign,23.062582,0.031683,727.9,44,31563
+ECDSA verify,42.719077,0.082513,517.7,24,12120
