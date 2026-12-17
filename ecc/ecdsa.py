@@ -19,6 +19,7 @@ import hmac
 import itertools
 
 from .curve import INFINITY, P256, inverse_mod, record_step
+from .ecdh import validate_public_key
 
 
 def bits2int(data, qlen):
@@ -47,6 +48,8 @@ def rfc6979_nonces(d, message_hash, curve=P256):
     Berupa generator karena kandidat k bisa ditolak (jika r = 0 atau s = 0).
     """
     n = curve.n
+    if type(d) is not int or not (1 <= d < n):
+        raise ValueError("kunci privat harus bilangan bulat di rentang [1, n−1]")
     qlen = n.bit_length()
     rlen = (qlen + 7) // 8
     x = d.to_bytes(rlen, "big")  # int2octets(d)
@@ -77,7 +80,13 @@ def sign_with_k(d, z, k, curve=P256, record=None):
     sign() agar attacks/nonce_reuse.py bisa meniru penanda tangan yang keliru
     memakai k yang sama dua kali. Kode aplikasi selalu memakai sign().
     """
+    if type(d) is not int or not (1 <= d < curve.n):
+        raise ValueError("kunci privat harus bilangan bulat di rentang [1, n−1]")
+    if type(k) is not int or not (1 <= k < curve.n):
+        raise ValueError("nonce k harus bilangan bulat di rentang [1, n−1]")
     R = curve.multiply(k, curve.G)
+    if R is INFINITY:
+        return None
     r = R.x % curve.n
     s = inverse_mod(k, curve.n) * (z + r * d) % curve.n
     if r == 0 or s == 0:
@@ -91,6 +100,8 @@ def sign_with_k(d, z, k, curve=P256, record=None):
 
 def sign(d, message, curve=P256, record=None):
     """Tanda tangani `message` (bytes) dengan kunci privat d. Mengembalikan (r, s)."""
+    if type(d) is not int or not (1 <= d < curve.n):
+        raise ValueError("kunci privat harus bilangan bulat di rentang [1, n−1]")
     z = hash_message(message, curve)
     record_step(record, "d (kunci privat penanda tangan)", d, private=True)
     record_step(record, "z = SHA-256(pesan) sebagai bilangan", z)
@@ -107,13 +118,19 @@ def sign(d, message, curve=P256, record=None):
 def verify(Q, message, signature, curve=P256, record=None):
     """Periksa tanda tangan (r, s) atas `message` dengan kunci publik Q.
 
-    Q harus kunci publik yang sudah divalidasi (misalnya hasil decode_point).
+    Q divalidasi secara defensif (bukan O, di kurva, dan berada di subgrup
+    berorde n) agar modul ini tetap aman dipakai terpisah dari protocol.py.
     """
     r, s = signature
     n = curve.n
     record_step(record, "Q (kunci publik penanda tangan)", Q)
     record_step(record, "(r, s) yang diterima", (r, s))
-    if not (1 <= r < n and 1 <= s < n):
+    try:
+        validate_public_key(Q, curve)
+    except ValueError:
+        record_step(record, "Q harus titik sah di subgrup berorde n (bukan O)", False)
+        return False
+    if type(r) is not int or type(s) is not int or not (1 <= r < n and 1 <= s < n):
         record_step(record, "r dan s harus di rentang [1, n−1]", False)
         return False
     z = hash_message(message, curve)

@@ -15,8 +15,9 @@ import json
 import sys
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from html import escape
 from pathlib import Path
-from time import strftime
+from time import monotonic, strftime
 
 import uvicorn
 import websockets
@@ -41,6 +42,11 @@ class ChatMessage:
     status: str = ""
     steps: dict = field(default_factory=dict)  # langkah ECC untuk panel prosedur
     time: str = field(default_factory=lambda: strftime("%H:%M:%S"))
+    session_id: str = ""  # pengikat status ACK ke sesi tempat pesan dikirim
+
+
+MAX_REHANDSHAKE_REPLIES = 2  # batas balasan re-handshake beruntun untuk mencegah ping-pong DoS
+REHANDSHAKE_WINDOW_SECONDS = 2.0
 
 
 class ChatClient:
@@ -55,6 +61,9 @@ class ChatClient:
         self.insecure = False  # "mode tidak aman": verifikasi ECDSA dimatikan
         self.messages = []
         self.peer = None  # nama lawan bicara yang sedang online
+        self.seen_hellos = protocol.HelloReplayCache()  # anti-replay hello lintas sesi
+        self._rehandshake_replies = 0
+        self._last_rehandshake = 0.0
         self.reset_session()
 
     def reset_session(self):
@@ -121,6 +130,7 @@ class ChatClient:
         peer = others[0] if others else None
         if peer != self.peer:
             self.peer = peer
+            self._rehandshake_replies = 0
             self.reset_session()
             if peer is not None:
                 await self.send_hello()
@@ -132,16 +142,50 @@ class ChatClient:
         await self.send_packet(protocol.make_hello(self.identity, self.peer, self.eph))
 
     async def on_hello(self, hello):
-        """Langkah 3–5 handshake: verifikasi hello lawan dan turunkan kunci sesi."""
+        """Langkah 3–5 handshake: verifikasi hello lawan lebih dulu, lalu turunkan kunci sesi."""
+        try:
+            protocol.verify_hello(
+                self.identity.name, hello, self.contacts, verify=not self.insecure, seen_hellos=self.seen_hellos
+            )
+        except ProtocolError as error:
+            if self.session is not None:
+                # Jangan hancurkan sesi aktif dan jangan balas hello untuk paket palsu/replay
+                await self.add_message(ChatMessage("error", f"Hello tidak sah ditolak: {error}"))
+                return
+            self.error = str(error)
+            reject = {"type": "reject", "from": self.identity.name, "to": self.peer, "reason": self.error[:500]}
+            await self.send_packet(reject)
+            await self.refresh_status()
+            return
+
         if self.peer_hello is not None:
-            self.reset_session()  # lawan memulai sesi baru (restart atau mengganti mode)
+            now = monotonic()
+            if now - self._last_rehandshake > REHANDSHAKE_WINDOW_SECONDS:
+                self._rehandshake_replies = 0
+            if self._rehandshake_replies < MAX_REHANDSHAKE_REPLIES:
+                self.reset_session()  # lawan memulai sesi baru (restart atau mengganti mode)
+                await self.send_hello()
+                self._rehandshake_replies += 1
+                self._last_rehandshake = now
+            else:
+                # Batas balasan re-handshake tercapai: pakai self.eph yang sudah dikirim agar
+                # kedua pihak konvergen tanpa memicu loop ping-pong tak terbatas.
+                self._rehandshake_replies = 0
+                self.session = None
+                self.error = None
         if self.eph is None:
             await self.send_hello()
         self.peer_hello = hello
         try:
             self.session, self.peer_identity = protocol.accept_hello(
-                self.identity.name, self.eph, hello, self.contacts, verify=not self.insecure
+                self.identity.name,
+                self.eph,
+                hello,
+                self.contacts,
+                verify=not self.insecure,
+                seen_hellos=self.seen_hellos,
             )
+            self.error = None
         except ProtocolError as error:
             self.error = str(error)
             reject = {"type": "reject", "from": self.identity.name, "to": self.peer, "reason": self.error[:500]}
@@ -149,7 +193,10 @@ class ChatClient:
         await self.refresh_status()
 
     async def on_reject(self, packet):
+        self.eph = None
+        self.peer_hello = None
         self.session = None
+        self._rehandshake_replies = 0
         if self.error is None:  # alasan dari deteksi kita sendiri lebih penting untuk ditampilkan
             self.error = f"{packet['from']} menolak handshake: {packet['reason']}"
         await self.refresh_status()
@@ -157,6 +204,7 @@ class ChatClient:
     async def set_insecure(self, enabled):
         """Ganti mode verifikasi, lalu ulangi handshake dengan kunci efemeral baru."""
         self.insecure = enabled
+        self._rehandshake_replies = 0
         self.reset_session()
         if self.peer is not None:
             await self.send_hello()
@@ -173,8 +221,11 @@ class ChatClient:
         except ProtocolError as error:
             await self.add_message(ChatMessage("error", str(error)))
             return
+        self._rehandshake_replies = 0
         msg_id = packet["header"]["msg_id"]
-        await self.add_message(ChatMessage("out", text, msg_id, "Mengirim…", {**self.session.record, **steps}))
+        await self.add_message(
+            ChatMessage("out", text, msg_id, "Mengirim…", {**self.session.record, **steps}, session_id=self.session.session_id)
+        )
         await self.send_packet(packet)
 
     async def on_msg(self, packet):
@@ -186,21 +237,29 @@ class ChatClient:
         except ProtocolError as error:
             await self.add_message(ChatMessage("error", str(error)))
             return
+        self._rehandshake_replies = 0
         msg_id = packet["header"]["msg_id"]
         status = "TIDAK diverifikasi" if self.insecure else "Tanda tangan valid ✓"
-        await self.add_message(ChatMessage("in", text, msg_id, status, {**self.session.record, **steps}))
-        await self.send_packet(protocol.make_ack(self.identity, self.peer, msg_id))
+        await self.add_message(
+            ChatMessage("in", text, msg_id, status, {**self.session.record, **steps}, session_id=self.session.session_id)
+        )
+        await self.send_packet(self.session.make_ack(self.identity, msg_id))
 
     async def on_ack(self, packet):
         if self.session is None:
             return
         try:
-            msg_id = protocol.check_ack(packet, self.peer_identity, verify=not self.insecure)
+            msg_id = self.session.check_ack(packet, self.peer_identity, verify=not self.insecure)
         except ProtocolError as error:
             await self.add_message(ChatMessage("error", str(error)))
             return
         for message in self.messages:
-            if message.kind == "out" and message.msg_id == msg_id:
+            if (
+                message.kind == "out"
+                and message.msg_id == msg_id
+                and message.session_id == self.session.session_id
+                and message.status != "Terkirim ✓"
+            ):
                 message.status = "Terkirim ✓"
                 await ui.push(self.ui_sockets, f"status-{msg_id}", ui.message_status(message))
 
@@ -237,7 +296,7 @@ def create_app(client, port):
     @app.get("/")
     async def index():
         page = (WEB_DIR / "client.html").read_text(encoding="utf-8")
-        return HTMLResponse(page.replace("{{name}}", client.identity.name))
+        return HTMLResponse(page.replace("{{name}}", escape(client.identity.name)))
 
     @app.websocket("/ws")
     async def ui_socket(websocket: WebSocket):
@@ -250,7 +309,11 @@ def create_app(client, port):
         await websocket.send_text(json.dumps({"target": "messages", "html": ui.message_list(client.messages)}))
         try:
             while True:
-                await client.on_ui_action(await websocket.receive_json())
+                try:
+                    data = await websocket.receive_json()
+                except ValueError:
+                    continue
+                await client.on_ui_action(data)
         except WebSocketDisconnect:
             pass
         finally:

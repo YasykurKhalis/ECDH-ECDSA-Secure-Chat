@@ -28,8 +28,8 @@ def hkdf_extract(salt, ikm):
 
 def hkdf_expand(prk, info, length):
     """Tahap expand: OKM = T(1) ‖ T(2) ‖ …, dipotong menjadi `length` byte."""
-    if length > 255 * HASH_LEN:
-        raise ValueError("panjang output HKDF maksimal 255 × 32 byte")
+    if type(length) is not int or length < 0 or length > 255 * HASH_LEN:
+        raise ValueError("panjang output HKDF harus di rentang 0 .. 255 × 32 byte")
     okm = b""
     t = b""
     for i in range(1, math.ceil(length / HASH_LEN) + 1):

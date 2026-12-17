@@ -98,7 +98,7 @@ docs/           protocol.md (desain + analisis keamanan), demo_script.md (alur v
 ## Pengujian
 
 ```bash
-pytest                              # 78 test, ±20 detik
+pytest                              # 209 test, ±20 detik
 ```
 
 | File | Isi |
@@ -109,6 +109,9 @@ pytest                              # 78 test, ±20 detik
 | `test_ui.py` | Escape HTML (XSS), cek Origin, panel prosedur, nilai privat tersembunyi |
 | `test_e2e.py` | Proses relay + dua client sungguhan: chat, ACK, MITM ditolak, MITM berhasil di mode tidak aman lalu pesan diubah dari dashboard |
 | `test_scripts.py` | Kelima script serangan selesai dengan exit code 0, benchmark menghasilkan CSV + grafik |
+| `test_crypto_security.py` | Suite independen standar kriptografi: blok pemalsuan universal `Q = O`, batas kunci/nonce `d`/`k`, kurva twist, aksioma grup, RFC 5869 kasus 2, dan interoperabilitas kasus tepi |
+| `test_protocol_security.py` | Suite independen protokol adversarial: blok pengalihan `hello` lintas penerima (`to`), anti-replay `hello`, ACK terikat sesi + anti-malleability, ketahanan counter-exhaustion DoS, batas UTF-8, pengerasan parser JSON, dan validasi file kunci |
+| `test_network_security.py` | Suite independen jaringan/UI: pencegahan loop ping-pong handshake DoS, replay ACK lintas sesi di `ChatClient`, spoofing/duplikat join di `relay.py`, bypass Origin, CSP, dan XSS |
 
 Test juga sudah dijalankan di Python 3.10 (versi minimum).
 
@@ -158,7 +161,7 @@ Selisih ratusan kali ini wajar untuk Python murni dengan koordinat affine, dan m
 |---|---|
 | Kebenaran ECC (25%) | `ecc/` + `test_ecc.py` (kurva mainan, vektor RFC) + `test_vs_cryptography.py` (hasil identik dengan OpenSSL) |
 | Implementasi & demo (25%) | `client.py`, `relay.py`, panel prosedur ECC, mode MITM, `run_demo.sh` |
-| Analisis keamanan & pengujian (25%) | `attacks/`, `docs/protocol.md` §8–9, 78 test |
+| Analisis keamanan & pengujian (25%) | `attacks/`, `docs/protocol.md` §8–9, 209 test (termasuk 3 suite keamanan independen) |
 | Laporan + video (25%) | `docs/protocol.md`, `docs/demo_script.md`, `results/benchmark.png` |
 
 ## Keterbatasan

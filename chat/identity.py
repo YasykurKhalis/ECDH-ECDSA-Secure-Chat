@@ -42,6 +42,7 @@ def create_identity(name):
 
     Melempar FileExistsError jika kunci untuk nama ini sudah ada.
     """
+    valid_name(name)
     KEYS_DIR.mkdir(exist_ok=True)
     CONTACTS_DIR.mkdir(exist_ok=True)
     key_path = KEYS_DIR / f"{name}.key"
@@ -54,16 +55,22 @@ def create_identity(name):
 
 def load_identity(name):
     """Baca keys/<nama>.key; kunci publik dihitung ulang sebagai Q = d·G."""
+    valid_name(name)
     d = int((KEYS_DIR / f"{name}.key").read_text().strip(), 16)
+    if not (1 <= d < P256.n):
+        raise ValueError("kunci privat di file berada di luar rentang [1, n−1]")
     return Identity(name, d, P256.multiply(d, P256.G))
 
 
 def load_contacts():
     """Baca semua contacts/*.pub menjadi {nama: kunci publik}. Titik divalidasi saat decode."""
-    return {
-        path.stem: P256.decode_point(bytes.fromhex(path.read_text().strip()))
-        for path in sorted(CONTACTS_DIR.glob("*.pub"))
-    }
+    contacts = {}
+    for path in sorted(CONTACTS_DIR.glob("*.pub")):
+        valid_name(path.stem)
+        Q = P256.decode_point(bytes.fromhex(path.read_text().strip()))
+        ecdh.validate_public_key(Q)
+        contacts[path.stem] = Q
+    return contacts
 
 
 def fingerprint(Q):

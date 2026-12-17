@@ -89,19 +89,21 @@ Langkah handshake (`make_hello` dan `accept_hello` di `chat/protocol.py`):
 
 1. **Kunci efemeral.** `d_eph` acak di [1, n−1], `Q_eph = d_eph·G`, dan `nonce` 16 byte acak.
 2. **Hello.** Paket berisi nama, `Q_eph`, `nonce`, kunci publik identitas, dan
-   `sig = ECDSA_sign(d_id, Q_eph ‖ nonce ‖ nama)`.
-3. **Pemeriksaan hello lawan**, berurutan:
+   `sig = ECDSA_sign(d_id, "hello\0" ‖ Q_eph ‖ nonce ‖ pengirim ‖ "\0" ‖ penerima)`.
+3. **Pemeriksaan hello lawan** (`verify_hello`, dijalankan **sebelum** mereset sesi aktif atau mengirim `hello` balasan), berurutan:
    - a. Kedua titik harus terletak di kurva dan bukan titik di tak hingga. Pemeriksaan ini **selalu** dijalankan, juga di mode tidak aman.
-   - b. `identity_pub` harus sama dengan `contacts/<lawan>.pub`. Jika tidak cocok, UI menampilkan kedua fingerprint.
-   - c. Tanda tangan harus valid terhadap kunci di `contacts/`.
+   - b. Pasangan `(pengirim, nonce)` tidak boleh sudah pernah diterima (`HelloReplayCache`), untuk menolak replay `hello`.
+   - c. `identity_pub` harus sama dengan `contacts/<lawan>.pub`. Jika tidak cocok, UI menampilkan kedua fingerprint.
+   - d. Tanda tangan harus valid terhadap kunci di `contacts/` (termasuk verifikasi tujuan `penerima` agar `hello` tidak bisa dialihkan ke orang lain).
 
-   Jika ada yang gagal, client mengirim paket `reject` berisi alasannya, dan **kedua** tab menampilkan peringatan merah.
+   Jika ada yang gagal pada saat sesi belum terbentuk, client mengirim paket `reject` berisi alasannya, dan **kedua** tab menampilkan peringatan merah. Jika sesi aktif sudah ada, `hello` palsu/replay ditolak tanpa memutus sesi aktif maupun mengirim `hello` baru.
 4. **Fingerprint.** UI menampilkan fingerprint lawan per 4 digit beserta status "Terverifikasi ECDSA ✓".
 5. **Kunci sesi.** `S = d_eph·Q_lawan`, lalu kunci diturunkan dengan HKDF-SHA256:
    - IKM = x(S), 32 byte.
    - salt = kosong. Sesuai RFC 5869, nilainya diganti 32 byte nol.
-   - info = `"ECDH-ECDSA-Secure-Chat v1" ‖ Q_A ‖ Q_B ‖ nonce_A ‖ nonce_B`. A adalah nama yang lebih dulu menurut abjad, supaya kedua pihak menyusun byte yang sama.
+   - info = `"ECDH-ECDSA-Secure-Chat v1\0" ‖ A ‖ "\0" ‖ B ‖ "\0" ‖ Q_A ‖ Q_B ‖ nonce_A ‖ nonce_B`. A adalah nama yang lebih dulu menurut abjad, supaya kedua pihak menyusun byte yang sama.
    - Panjang OKM 64 byte: `OKM[0:32] = k_A→B` dan `OKM[32:64] = k_B→A`.
+   - `session_id` = 16 byte pertama `SHA-256("session-id\0" ‖ info)` untuk mengikat paket `ack` ke transkrip sesi aktif.
 
 **Siapa yang memulai.** Kedua pihak mengirim hello begitu melihat lawan online lewat paket `presence`, jadi handshake bersifat simetris.
 
@@ -153,14 +155,14 @@ Semua paket berupa objek JSON. Paket dengan field kurang, berlebih, salah tipe, 
 | `presence` | `online` (≤ 100 nama) | Relay → client |
 | `hello` | `from`, `to`, `identity_pub`, `ecdh_pub`, `nonce`, `signature` | Client → client |
 | `msg` | `from`, `to`, `header {msg_id, counter}`, `ciphertext`, `signature` | Client → client |
-| `ack` | `from`, `to`, `msg_id`, `signature` | Client → client |
+| `ack` | `from`, `to`, `msg_id`, `session_id`, `signature` | Client → client |
 | `reject` | `from`, `to`, `reason` (≤ 500 karakter) | Client → client |
 
 | Field | Aturan |
 |---|---|
 | Nama | `[a-z0-9_-]{1,32}` |
 | Titik (`identity_pub`, `ecdh_pub`) | Hex 65 byte, `04 ‖ x ‖ y` |
-| `nonce`, `msg_id` | Hex 16 byte |
+| `nonce`, `msg_id`, `session_id` | Hex 16 byte |
 | `signature` | Hex 64 byte, `r ‖ s` |
 | `counter` | Integer 1 … 2⁶³−1 (bool dan float ditolak) |
 | `ciphertext` | Hex 17 … 4112 byte (plaintext 1–4096 byte + tag 16 byte) |
@@ -172,9 +174,11 @@ Semua paket berupa objek JSON. Paket dengan field kurang, berlebih, salah tipe, 
 | Keputusan | Alasan |
 |---|---|
 | ECDH **efemeral** per sesi | *Forward secrecy.* Kunci identitas hanya dipakai untuk tanda tangan, jadi bocornya kunci itu di kemudian hari tidak membuka pesan lama. |
-| Hello ditandatangani atas `Q_eph ‖ nonce ‖ nama` | Mengikat kunci ECDH ke identitas pengirim. Tanpa tanda tangan ini, relay bisa mengganti `Q_eph` (MITM). Nama ikut ditandatangani agar hello tidak bisa diakui sebagai milik orang lain. |
-| `nonce` di hello dan di HKDF | Kunci sesi unik untuk setiap handshake dan terikat pada handshake yang segar. |
-| `info` HKDF berisi kedua kunci publik + kedua nonce | Kunci sesi terikat pada transkrip handshake. Label berversi memisahkan domain penggunaan. |
+| Hello ditandatangani atas `"hello\0" ‖ Q_eph ‖ nonce ‖ pengirim ‖ "\0" ‖ penerima` | Mengikat kunci ECDH ke identitas pengirim **dan** tujuan penerima. Tanpa tanda tangan ini, relay bisa mengganti `Q_eph` (MITM) atau mengalihkan `hello` untuk Bob agar diterima Carol (*cross-recipient redirection*). |
+| `nonce` di hello, `HelloReplayCache`, dan di HKDF | Kunci sesi unik untuk setiap handshake; `HelloReplayCache` menolak replay `hello` lama tanpa merusak sesi aktif. |
+| `info` HKDF berisi nama kedua pihak + kedua kunci publik + kedua nonce | Kunci sesi dan `session_id` terikat pada seluruh transkrip handshake dan identitas pasangan. Label berversi memisahkan domain penggunaan. |
+| Validasi defensif `Q` di `ecdsa.verify()` | `ecdsa.verify()` memanggil `validate_public_key(Q)` sebelum menghitung `u2·Q`, sehingga kebal terhadap pemalsuan universal (`Q = O`) bahkan saat modul `ecc/` dipakai terpisah. |
+| `ack` mengikat `session_id` + `pending_acks` per sesi | ACK dari sesi lama tidak berlaku di sesi baru, dan ACK duplikat atau untuk `msg_id` tak dikenal ditolak. |
 | Kunci AES **terpisah per arah** | Counter kedua pihak sama-sama mulai dari 1. Dengan satu kunci bersama, pesan ke-1 User1 dan pesan ke-1 User2 akan memakai pasangan (kunci, nonce) yang sama. Itu fatal untuk GCM karena keystream terulang dan kunci autentikasinya bocor. |
 | Nonce GCM = counter | Tidak pernah berulang untuk kunci yang sama, tidak perlu dikirim, dan sekaligus menjadi nomor urut anti-replay. |
 | Header di AAD | `msg_id` dan `counter` tidak dienkripsi, tetapi tidak bisa diubah tanpa ketahuan. |
@@ -195,12 +199,14 @@ Semua paket berupa objek JSON. Paket dengan field kurang, berlebih, salah tipe, 
 | Mengubah ciphertext atau header | Tanda tangan ECDSA + tag GCM (header di AAD) | `attacks/tamper.py`, `test_protocol.py` |
 | Replay dalam satu sesi | Counter harus selalu naik | `attacks/replay.py`, `test_protocol.py` |
 | Replay paket dari sesi lama | Kunci sesi baru dari ECDH efemeral, sehingga tag GCM gagal | `attacks/replay.py` |
-| Invalid-curve / small-subgroup | Titik harus di kurva dan bukan O; jika kofaktor h > 1, juga n·Q = O | `attacks/invalid_point.py`, `test_ecc.py`, `test_protocol.py` |
-| Nonce reuse ECDSA | RFC 6979 | `attacks/nonce_reuse.py`, vektor uji RFC 6979 di `test_ecc.py` |
-| ACK palsu dari relay | ACK ditandatangani | `test_protocol.py` (forged ACK) |
-| Paket cacat atau sangat besar | Validasi format ketat, batas 64 KiB | `test_protocol.py` (17 paket cacat) |
-| XSS lewat isi pesan atau nama | Semua teks di-escape di server, ditambah CSP | `test_ui.py` |
-| Situs lain menyambung ke `ws://localhost:8001/ws` (CSWSH) | Cek header Origin; server hanya mendengar di 127.0.0.1 | `test_ui.py`, `test_e2e.py` |
+| Invalid-curve / small-subgroup / `Q = O` di ECDSA | Validasi titik di `decode_point`, `ecdh.validate_public_key`, dan `ecdsa.verify()` (termasuk `n·Q = O` bila $h > 1$) | `attacks/invalid_point.py`, `test_ecc.py`, `test_crypto_security.py`, `test_protocol.py` |
+| Pengalihan tujuan `hello` lintas penerima | `to` ikut ditandatangani di `hello_signed_data` dengan pemisah `\0` | `test_protocol_security.py` |
+| Replay `hello` & loop ping-pong handshake DoS | `verify_hello` + `HelloReplayCache` dijalankan sebelum reset sesi; batas balasan re-handshake memastikan konvergensi | `test_protocol_security.py`, `test_network_security.py` |
+| Nonce reuse ECDSA | RFC 6979 | `attacks/nonce_reuse.py`, vektor uji RFC 6979 di `test_ecc.py`, `test_crypto_security.py` |
+| ACK palsu, duplikat, atau replay lintas sesi | ACK ditandatangani dengan `session_id` transkrip sesi aktif dan dicocokkan dengan `pending_acks` | `test_protocol.py`, `test_protocol_security.py`, `test_network_security.py` |
+| Paket cacat, JSON terlalu dalam, atau sangat besar | Validasi format ketat, tolak `NaN`/`Infinity`, tangkap `RecursionError`, batas 64 KiB | `test_protocol.py`, `test_protocol_security.py` |
+| XSS lewat isi pesan, nama, atau banner error | Semua teks di-escape di server, ditambah CSP | `test_ui.py`, `test_network_security.py` |
+| Situs lain menyambung ke `ws://localhost:8001/ws` (CSWSH) | Cek header Origin ketat; server hanya mendengar di 127.0.0.1 | `test_ui.py`, `test_e2e.py`, `test_network_security.py` |
 
 ### 8.3 Tambahan di luar spesifikasi
 
@@ -226,5 +232,6 @@ Semua paket berupa objek JSON. Paket dengan field kurang, berlebih, salah tipe, 
   - Relay bisa membuang atau menahan paket.
   - `presence` dan `reject` tidak diautentikasi. Relay bisa memalsukan `reject` untuk memutus sesi (DoS), meski tetap tidak bisa membaca atau mengubah pesan.
 - **Hanya dua orang.** Lawan bicara = pengguna lain pertama yang online. Sesi hanya ada di memori; pesan yang sedang dikirim saat handshake ulang akan hilang.
-- **Malleability ECDSA.** `(r, n − s)` juga merupakan tanda tangan yang valid. Ini tidak berbahaya di sini karena anti-replay memakai counter, bukan keunikan tanda tangan.
+- **Malleability ECDSA.** `(r, n − s)` juga merupakan tanda tangan yang valid. Ini tidak berbahaya di sini karena anti-replay pesan memakai counter dan anti-replay ACK memakai `pending_acks` per sesi, bukan keunikan tanda tangan.
+- **Cache replay `hello` hanya di memori.** `HelloReplayCache` menyimpan hingga 1024 nonce terbaru selama proses client hidup; jika proses client di-restart dari awal, riwayat nonce lama tidak tersimpan di disk.
 - **Mode tidak aman** hanya ada untuk demo dan diberi peringatan jelas di UI.

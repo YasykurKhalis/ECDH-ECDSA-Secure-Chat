@@ -46,6 +46,10 @@ def inverse_mod(a, m):
     r ≡ s·a (mod m). Saat sisa terakhir (= gcd) bernilai 1, koefisiennya
     adalah invers a.
     """
+    if type(a) is not int or type(m) is not int:
+        raise TypeError("a dan m harus bilangan bulat (int)")
+    if m <= 1:
+        raise ValueError("modulus harus lebih besar dari 1")
     a %= m
     old_r, r = a, m  # sisa pembagian
     old_s, s = 1, 0  # koefisien: old_r ≡ old_s·a dan r ≡ s·a (mod m)
@@ -83,7 +87,11 @@ class Curve:
         """True jika P = O, atau 0 ≤ x, y < p dan y² ≡ x³ + a·x + b (mod p)."""
         if P is INFINITY:
             return True
+        if not isinstance(P, tuple) or len(P) != 2:
+            return False
         x, y = P
+        if type(x) is not int or type(y) is not int:
+            return False
         if not (0 <= x < self.p and 0 <= y < self.p):
             return False
         return (y * y - (x * x * x + self.a * x + self.b)) % self.p == 0
@@ -132,8 +140,8 @@ class Curve:
         bitnya 1, R = R + P. Cukup ±log₂(k) kali doubling (256 untuk P-256),
         bukan k − 1 kali penjumlahan yang mustahil untuk k sebesar 2²⁵⁶.
         """
-        if k < 0:
-            raise ValueError("skalar harus ≥ 0")
+        if type(k) is not int or k < 0:
+            raise ValueError("skalar harus bilangan bulat ≥ 0")
         R = INFINITY
         for bit in bin(k)[2:]:
             R = self.double(R)
@@ -151,6 +159,8 @@ class Curve:
 
     def decode_point(self, data):
         """Kebalikan encode_point. Menolak format salah dan titik di luar kurva."""
+        if not isinstance(data, (bytes, bytearray)):
+            raise ValueError("data titik harus berupa bytes")
         size = self.coord_size
         if len(data) != 1 + 2 * size or data[0] != 0x04:
             raise ValueError(f"titik harus {1 + 2 * size} byte berformat 0x04 ‖ x ‖ y")

@@ -87,3 +87,15 @@ class MitmAttacker:
         if self.variant == "keep-sig":
             forged["signature"] = packet["signature"]  # tanda tangan asli, kini tidak cocok lagi
         return forged
+
+    def intercept_ack(self, packet):
+        """Sesuaikan session_id ACK agar cocok dengan sesi penyerang bersama penerima ACK."""
+        session = self.sessions.get(packet["to"])
+        if session is None:
+            return packet
+        forged = protocol.make_ack(
+            self.fake_identity(packet["from"]), packet["to"], packet["msg_id"], session_id=session.session_id
+        )
+        if self.variant == "keep-sig":
+            forged["signature"] = packet["signature"]
+        return forged

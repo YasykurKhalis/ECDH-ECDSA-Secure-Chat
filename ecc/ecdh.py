@@ -46,6 +46,8 @@ def shared_secret(d, Q_peer, curve=P256, record=None):
 
     Yang dipakai sebagai rahasia bersama adalah koordinat x dari S.
     """
+    if type(d) is not int or not (1 <= d < curve.n):
+        raise ValueError("kunci privat harus bilangan bulat di rentang [1, n−1]")
     validate_public_key(Q_peer, curve)
     S = curve.multiply(d, Q_peer)
     if S is INFINITY:

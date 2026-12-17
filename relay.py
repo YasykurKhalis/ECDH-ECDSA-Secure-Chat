@@ -52,7 +52,7 @@ class Relay:
         """Satu koneksi client: paket pertama wajib join {name}, sisanya diteruskan."""
         try:
             join = protocol.parse_packet(await websocket.receive_text())
-        except (ProtocolError, WebSocketDisconnect):
+        except (ProtocolError, WebSocketDisconnect, KeyError):
             return
         name = join.get("name")
         if join["type"] != "join" or name in self.clients:
@@ -63,7 +63,7 @@ class Relay:
         try:
             while True:
                 await self.on_packet(name, await websocket.receive_text())
-        except WebSocketDisconnect:
+        except (WebSocketDisconnect, KeyError):
             pass
         finally:
             del self.clients[name]
@@ -99,6 +99,9 @@ class Relay:
                 form = ui.held_message(row_id, text, packet["to"])
                 await self.show(title, "Berhasil membaca plaintext", "plain", packet, form, row_id)
                 return
+
+        if packet["type"] == "ack" and self.mitm:
+            packet = self.mitm.intercept_ack(packet)
 
         verdict, kind = VERDICTS[packet["type"]]
         await self.show(title, verdict, kind, packet)
@@ -180,7 +183,11 @@ def create_app(relay, port):
         await websocket.send_text(json.dumps({"target": "packets", "html": ui.packet_list(list(relay.rows.values()))}))
         try:
             while True:
-                await relay.on_dashboard_action(await websocket.receive_json())
+                try:
+                    data = await websocket.receive_json()
+                except ValueError:
+                    continue
+                await relay.on_dashboard_action(data)
         except WebSocketDisconnect:
             pass
         finally:
